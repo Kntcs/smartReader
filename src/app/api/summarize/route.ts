@@ -1,11 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
-import Anthropic from "@anthropic-ai/sdk";
 import { parseDocument } from "@/lib/parser";
 import type { PdfStructure } from "@/lib/parser";
 
+interface ProviderConfig {
+  provider: string;
+  apiKey: string;
+  baseURL?: string;
+  model?: string;
+}
+
+const PROVIDER_DEFAULTS: Record<string, { baseURL: string; model: string }> = {
+  doubao: {
+    baseURL: "https://ark.cn-beijing.volces.com/api/v3",
+    model: "doubao-1-5-pro-32k-250115",
+  },
+  gemini: {
+    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-2.5-flash",
+  },
+};
+
+async function callLLM(config: ProviderConfig, prompt: string): Promise<string> {
+  const defaults = PROVIDER_DEFAULTS[config.provider];
+  const baseURL = config.baseURL || defaults?.baseURL;
+  const model = config.model || defaults?.model || "gpt-4o";
+
+  // All providers use OpenAI-compatible API
+  const OpenAI = (await import("openai")).default;
+  const client = new OpenAI({
+    apiKey: config.apiKey,
+    baseURL,
+  });
+
+  const response = await client.chat.completions.create({
+    model,
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: 4096,
+  });
+
+  return response.choices[0]?.message?.content || "";
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const { content, filename, apiKey, baseURL, model, pdfStructure } = await request.json();
+    const { content, filename, apiKey, baseURL, model, provider, pdfStructure } =
+      await request.json();
 
     if (!content || !filename) {
       return NextResponse.json({ error: "缺少文件内容" }, { status: 400 });
@@ -19,7 +58,6 @@ export async function POST(request: NextRequest) {
 
     const parsed = parseDocument(content, filename, pdfStructure as PdfStructure | undefined);
 
-    // Build section info for the prompt
     const sectionList = parsed.sections
       .map((s, i) => `${i + 1}. [${s.title}] (${s.content.length} chars)`)
       .join("\n");
@@ -53,18 +91,10 @@ Return a JSON object with this exact structure (no markdown fences, just raw JSO
 
 Important: Use the identified section titles above as section titles in your response. Generate a summary for each identified section.`;
 
-    const anthropic = new Anthropic({
-      apiKey,
-      baseURL: baseURL || undefined,
-    });
-
-    const message = await anthropic.messages.create({
-      model: model || "claude-sonnet-4-6",
-      max_tokens: 4096,
-      messages: [{ role: "user", content: prompt }],
-    });
-
-    const text = message.content[0].type === "text" ? message.content[0].text : "";
+    const text = await callLLM(
+      { provider: provider || "doubao", apiKey, baseURL, model },
+      prompt
+    );
 
     let summary;
     try {
